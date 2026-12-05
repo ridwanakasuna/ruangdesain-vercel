@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Setup Cloud · Ruang Desain</title>
+  <style>
+    :root{font-family:system-ui,"Segoe UI",sans-serif;color:#211c1d;background:#fff8f8}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px}.card{width:min(520px,100%);padding:26px;border:1px solid #f0dfe1;border-radius:20px;background:#fff;box-shadow:0 9px 30px #68121b0d}h1{font-size:22px;margin:0 0 8px}p{font-size:13px;color:#817477;line-height:1.6}.field{margin:16px 0}label{display:block;font-size:12px;font-weight:700;margin-bottom:6px}input{width:100%;padding:11px;border:1px solid #e5d9dc;border-radius:10px;background:#fff;font:inherit}button{width:100%;border:0;border-radius:12px;padding:12px;background:linear-gradient(135deg,#f0444e,#cf2431);color:#fff;font:700 14px system-ui;cursor:pointer}.status{font-size:13px;margin-top:12px;color:#817477}.status.error{color:#c92734}.status.ok{color:#18805f}.back{display:inline-block;margin-top:16px;color:#c92734;font-size:13px}
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>Siapkan sinkronisasi cloud</h1>
+    <p>Halaman khusus admin untuk memindahkan cadangan dari browser lokal ke penyimpanan Vercel. Pilih file JSON cadangan dan masukkan kunci <code>BOOTSTRAP_KEY</code> yang sudah disimpan di pengaturan situs.</p>
+    <form id="setupForm">
+      <div class="field"><label for="backup">File cadangan aplikasi</label><input id="backup" type="file" accept="application/json,.json" required></div>
+      <div class="field"><label for="key">Kunci penyiapan Vercel</label><input id="key" type="password" autocomplete="off" required></div>
+      <button type="submit">Pindahkan data dan siapkan cloud</button>
+      <div id="status" class="status" role="status"></div>
+    </form>
+    <a class="back" href="/">Kembali ke login</a>
+  </main>
+  <script>
+    document.getElementById('setupForm').addEventListener('submit',async event=>{
+      event.preventDefault();const status=document.getElementById('status');status.className='status';status.textContent='Memindahkan data…';
+      try{const file=document.getElementById('backup').files[0],data=JSON.parse(await file.text()),key=document.getElementById('key').value;const response=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json','X-Bootstrap-Key':key},body:JSON.stringify({action:'bootstrap',data})});const result=await response.json();if(!response.ok)throw new Error(result.error||'Setup gagal.');status.className='status ok';status.textContent='Data berhasil dipindahkan. Hapus file cadangan, lalu kembali ke login dan masuk dengan akun admin.';document.getElementById('key').value='';}
+      catch(error){status.className='status error';status.textContent=error.message||'Setup gagal.';}
+    });
+  </script>
+</body>
+</html>
