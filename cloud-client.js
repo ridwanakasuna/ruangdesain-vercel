@@ -42,7 +42,22 @@
     $('urole').textContent = user.role === 'admin' ? 'Admin' : 'Desainer';
     window.__rd.render();
   };
-  const showError = message => { const el = $('err'); if (el) el.textContent = message; };
+  const showError = message => {
+    const el = $('err'); if (el) el.textContent = message;
+    const content = $('content');
+    if (content?.parentElement && !app.classList.contains('hidden')) {
+      let status = $('cloudStatus');
+      if (!status) {
+        status = document.createElement('div');
+        status.id = 'cloudStatus';
+        status.className = 'notice';
+        status.setAttribute('role', 'status');
+        content.parentElement.insertBefore(status, content);
+      }
+      status.textContent = message;
+      status.classList.remove('hidden');
+    }
+  };
   const cloudLogin = async event => {
     event.preventDefault();
     showError('Menghubungkan ke penyimpanan cloud…');
