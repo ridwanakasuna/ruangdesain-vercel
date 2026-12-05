@@ -23,7 +23,7 @@ const requestBody = req => {
 };
 
 async function read() {
-  const result = await get(KEY, { access: 'private' });
+  const result = await get(KEY, { access: 'private', useCache: false });
   if (!result || result.statusCode !== 200) return null;
   const raw = await new Response(result.stream).text();
   return JSON.parse(raw);
@@ -35,7 +35,7 @@ async function write(value) {
     addRandomSuffix: false,
     allowOverwrite: true,
     contentType: 'application/json',
-    cacheControlMaxAge: 60
+    cacheControlMaxAge: 0
   });
 }
 
@@ -164,6 +164,28 @@ export default async function handler(req, res) {
     if (!db) return reply(res, { error: 'Cloud belum disiapkan.' }, 428);
     const current = authorize(req, db);
     if (!current) return reply(res, { error: 'Sesi tidak berlaku. Silakan masuk kembali.' }, 401);
+
+    if (body.action === 'restoreOrders') {
+      if (current.role !== 'admin') {
+        return reply(res, { error: 'Hanya admin yang dapat memulihkan pesanan.' }, 403);
+      }
+      const incoming = Array.isArray(body.orders) ? body.orders : [];
+      if (!incoming.length || incoming.length > 10000) {
+        return reply(res, { error: 'Daftar pesanan pemulihan tidak valid.' }, 400);
+      }
+      const existing = Array.isArray(db.data.orders) ? db.data.orders : [];
+      const knownIds = new Set(existing.map(order => String(order?.id || '')));
+      const restored = incoming
+        .filter(order => order && typeof order === 'object' && order.id && !knownIds.has(String(order.id)))
+        .map(order => ({ ...order, id: String(order.id) }));
+      db = {
+        ...db,
+        data: { ...db.data, orders: [...existing, ...restored] },
+        revision: db.revision + 1
+      };
+      await write(db);
+      return reply(res, { restored: restored.length, revision: db.revision });
+    }
 
     if (body.action === 'save') {
       if (Number(body.revision) !== db.revision) {
