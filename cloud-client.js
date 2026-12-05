@@ -30,6 +30,29 @@
     saveSession();
     applyingRemote = false;
   };
+  const preserveMissingLocalOrders = (snapshot, remoteData) => {
+    if (!snapshot || !Array.isArray(snapshot.orders)) return;
+    const remoteIds = new Set((remoteData?.orders || []).map(order => String(order?.id || '')));
+    const missing = snapshot.orders.filter(order => order?.id && !remoteIds.has(String(order.id)));
+    if (!missing.length) return;
+    let saved = { orders: [] };
+    try { saved = JSON.parse(localStorage.getItem('rd-local-recovery') || '{"orders":[]}') || { orders: [] }; } catch {}
+    const byId = new Map((saved.orders || []).filter(order => order?.id).map(order => [String(order.id), order]));
+    missing.forEach(order => byId.set(String(order.id), order));
+    localStorage.setItem('rd-local-recovery', JSON.stringify({
+      sourceHost: location.hostname,
+      capturedAt: new Date().toISOString(),
+      orders: Array.from(byId.values())
+    }));
+  };
+  const localSnapshot = () => {
+    try { return JSON.parse(localStorage.getItem('ruangdesain-v3') || 'null'); }
+    catch { return null; }
+  };
+  const pendingSnapshot = () => {
+    try { return JSON.parse(localStorage.getItem('rd-cloud-pending') || 'null'); }
+    catch { return null; }
+  };
   const enter = result => {
     apply(result);
     const user = result.user || remoteUsers.find(u => u.id === window.__rd.db.users[0]?.id);
@@ -60,9 +83,13 @@
   };
   const cloudLogin = async event => {
     event.preventDefault();
+    const localBeforeLogin = localSnapshot();
+    const pendingBeforeLogin = pendingSnapshot();
     showError('Menghubungkan ke penyimpanan cloud…');
     try {
       const result = await req({ action: 'login', username: $('lu').value.trim(), password: $('lp').value }, '');
+      preserveMissingLocalOrders(localBeforeLogin, result.data);
+      preserveMissingLocalOrders(pendingBeforeLogin?.data, result.data);
       token = result.token; apply(result); enter(result); $('lp').value = '';
     } catch (e) {
       if (e.status === 428) { showError('Cloud belum disiapkan. Admin dapat membuka halaman setup khusus.'); }
@@ -70,12 +97,17 @@
     }
   };
   window.__rdCloudPersist = data => {
-    if (!isCloud || applyingRemote) return;
-    if (!token) {
-      showError('Sesi cloud belum aktif. Perubahan saat ini hanya tersimpan di browser, belum masuk database. Unduh cadangan terlebih dahulu, lalu masuk kembali.');
-      return;
-    }
+    if (!isCloud || applyingRemote) return Promise.resolve(false);
     const snapshot = JSON.parse(JSON.stringify(data)); delete snapshot.users;
+    const saveId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    try {
+      localStorage.setItem('rd-cloud-pending', JSON.stringify({ id: saveId, savedAt: Date.now(), data: snapshot }));
+    } catch {}
+    if (!token) {
+      showError('Sesi cloud belum aktif. Perubahan tersimpan di browser, tetapi belum masuk database cloud. Data lokal ditandai agar dapat dipulihkan setelah login.');
+      return Promise.resolve(false);
+    }
+    showError('Menyimpan perubahan ke database cloud…');
     queue = queue.then(async () => {
       const known = new Set(remoteUsers.map(u => u.id));
       const current = Array.isArray(data.users) ? data.users : [];
@@ -90,19 +122,36 @@
       }
       const result = await req({ action: 'save', revision, data: snapshot });
       revision = result.revision; saveSession();
+      const pending = pendingSnapshot();
+      if (pending?.id === saveId) localStorage.removeItem('rd-cloud-pending');
+      showError('Tersimpan di database cloud.');
+      return true;
     }).catch(e => {
       if (e.status === 401) { token = ''; sessionStorage.removeItem('rd-cloud-token'); showError('Sesi cloud berakhir. Silakan masuk lagi.'); }
-      else if (e.conflict) showError('Data berubah di perangkat lain. Muat ulang halaman untuk mengambil data terbaru.');
-      else showError(`Sinkronisasi tertunda: ${e.message}`);
+      else if (e.conflict) showError('Data berubah di perangkat lain. Perubahan lokal disimpan sementara; muat ulang untuk mengambil data terbaru.');
+      else showError(`Sinkronisasi tertunda: ${e.message}. Perubahan lokal disimpan sementara.`);
+      return false;
     });
+    return queue;
   };
   window.__rdCloudChangePassword = async (currentPassword, newPassword) => {
     const result = await req({ action: 'changePassword', currentPassword, newPassword });
     revision = result.revision; saveSession();
   };
   const restore = async () => {
-    try { const response = await fetch(api, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' }); const result = await response.json(); if (!response.ok) throw new Error(result.error); apply(result); enter(result); }
-    catch { token = ''; sessionStorage.removeItem('rd-cloud-token'); sessionStorage.removeItem('rd-user'); window.__rd.me = null; app.classList.add('hidden'); login.classList.remove('hidden'); }
+    const localBeforeRestore = localSnapshot();
+    const pendingBeforeRestore = pendingSnapshot();
+    try {
+      const response = await fetch(api, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error);
+      preserveMissingLocalOrders(localBeforeRestore, result.data);
+      preserveMissingLocalOrders(pendingBeforeRestore?.data, result.data);
+      apply(result); enter(result);
+    } catch {
+      token = ''; sessionStorage.removeItem('rd-cloud-token'); sessionStorage.removeItem('rd-user');
+      window.__rd.me = null; app.classList.add('hidden'); login.classList.remove('hidden');
+    }
   };
   if (isCloud) $('loginForm').onsubmit = cloudLogin;
   if (isCloud && !token && !app.classList.contains('hidden')) {
@@ -125,11 +174,35 @@
       const blob = new Blob([JSON.stringify(window.__rd.db, null, 2)], { type: 'application/json' });
       const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `cadangan-ruang-desain-${new Date().toISOString().slice(0,10)}.json`; a.click(); URL.revokeObjectURL(a.href);
     }
+    if (event.target.closest('#cloudRestoreLocal')) {
+      const backup = (() => { try { return JSON.parse(localStorage.getItem('rd-local-recovery') || 'null'); } catch { return null; } })();
+      if (!backup?.orders?.length) return alert('Tidak ada pesanan lokal yang perlu dipulihkan.');
+      if (!confirm(`Pulihkan ${backup.orders.length} pesanan lokal yang belum ada di cloud? Data cloud yang sudah ada tidak akan ditimpa.`)) return;
+      (async () => {
+        try {
+          const result = await req({ action: 'restoreOrders', orders: backup.orders });
+          revision = result.revision; saveSession();
+          localStorage.removeItem('rd-local-recovery');
+          const response = await fetch(api, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+          const latest = await response.json();
+          if (!response.ok) throw new Error(latest.error || 'Gagal memuat ulang database.');
+          apply(latest); enter(latest);
+          alert(`Pemulihan selesai. ${result.restored} pesanan berhasil ditambahkan ke database cloud.`);
+        } catch (error) {
+          alert(`Pemulihan gagal: ${error.message}`);
+        }
+      })();
+    }
   });
   const addExportButton = () => {
     if (window.__rd.page !== 'accounts' || $('cloudExport') || window.__rd.me?.role !== 'admin') return;
     const card = document.createElement('section'); card.className = 'panel';
-    card.innerHTML = '<h2>Cadangan untuk sinkronisasi</h2><p class="sub">Unduh data dari browser ini untuk dipindahkan ke cloud. File mencakup data pesanan dan akun beserta password akun untuk proses hash satu kali. Simpan file ini dengan aman dan hapus setelah pemindahan selesai.</p><button id="cloudExport" class="btn soft">Unduh file cadangan</button>';
+    let recovery = null;
+    try { recovery = JSON.parse(localStorage.getItem('rd-local-recovery') || 'null'); } catch {}
+    const recoveryPanel = recovery?.orders?.length
+      ? `<div class="notice">Ditemukan ${recovery.orders.length} pesanan pada penyimpanan lokal dari ${recovery.sourceHost || 'perangkat ini'} yang belum ada di cloud.</div><button id="cloudRestoreLocal" class="btn primary" style="margin-top:10px">Pulihkan ${recovery.orders.length} pesanan lokal ke cloud</button>`
+      : '<p class="sub">Tidak ditemukan pesanan lokal yang tertinggal untuk dipulihkan.</p>';
+    card.innerHTML = '<h2>Cadangan untuk sinkronisasi</h2><p class="sub">Unduh data cloud atau pulihkan pesanan lama yang masih tersimpan di browser ini.</p><button id="cloudExport" class="btn soft">Unduh file cadangan</button><hr style="border:0;border-top:1px solid var(--line);margin:16px 0"><h2>Pemulihan pesanan lokal</h2>' + recoveryPanel;
     $('content').prepend(card);
   };
   new MutationObserver(addExportButton).observe($('content'), { childList: true, subtree: true });
