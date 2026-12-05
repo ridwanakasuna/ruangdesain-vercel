@@ -70,7 +70,11 @@
     }
   };
   window.__rdCloudPersist = data => {
-    if (!isCloud || !token || applyingRemote) return;
+    if (!isCloud || applyingRemote) return;
+    if (!token) {
+      showError('Sesi cloud belum aktif. Perubahan saat ini hanya tersimpan di browser, belum masuk database. Unduh cadangan terlebih dahulu, lalu masuk kembali.');
+      return;
+    }
     const snapshot = JSON.parse(JSON.stringify(data)); delete snapshot.users;
     queue = queue.then(async () => {
       const known = new Set(remoteUsers.map(u => u.id));
@@ -101,6 +105,9 @@
     catch { token = ''; sessionStorage.removeItem('rd-cloud-token'); sessionStorage.removeItem('rd-user'); window.__rd.me = null; app.classList.add('hidden'); login.classList.remove('hidden'); }
   };
   if (isCloud) $('loginForm').onsubmit = cloudLogin;
+  if (isCloud && !token && !app.classList.contains('hidden')) {
+    showError('Sesi cloud belum aktif. Perubahan hanya tersimpan di browser, belum masuk database. Unduh cadangan terlebih dahulu, lalu masuk kembali.');
+  }
   if (isCloud) document.addEventListener('submit', async event => {
     if (event.target?.id !== 'changePasswordForm') return;
     event.preventDefault(); event.stopImmediatePropagation();
