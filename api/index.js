@@ -4,15 +4,23 @@ import { promisify } from 'node:util';
 
 const scrypt = promisify(scryptCb);
 const KEY = 'state-v1.json';
-const cors = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization,content-type,x-bootstrap-key',
-  'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-  'Content-Type': 'application/json; charset=utf-8',
-  'Cache-Control': 'no-store'
+
+const reply = (res, body, status = 200) => res.status(status).json(body);
+const setCors = res => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Headers', 'authorization,content-type,x-bootstrap-key');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+  res.setHeader('Cache-Control', 'no-store');
 };
-const reply = (body, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: cors });
+const header = (req, name) => {
+  const value = req.headers?.[name.toLowerCase()];
+  return Array.isArray(value) ? value[0] : value;
+};
+const requestBody = req => {
+  if (req.body && typeof req.body === 'object') return req.body;
+  if (typeof req.body === 'string') return JSON.parse(req.body);
+  return {};
+};
 
 async function read() {
   const result = await get(KEY, { access: 'private' });
@@ -52,11 +60,10 @@ const sign = (payload, secret) => {
   return `${body}.${sig}`;
 };
 
-const authorize = (request, db) => {
-  const token = (request.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+const authorize = (req, db) => {
+  const token = String(header(req, 'authorization') || '').replace(/^Bearer\\s+/i, '');
   const [body, signature] = token.split('.');
   if (!body || !signature) return null;
-
   const expected = createHmac('sha256', db.secret).update(body).digest();
   let supplied;
   try {
@@ -65,7 +72,6 @@ const authorize = (request, db) => {
     return null;
   }
   if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return null;
-
   let payload;
   try {
     payload = JSON.parse(Buffer.from(body, 'base64url').toString());
@@ -77,17 +83,20 @@ const authorize = (request, db) => {
     : null;
 };
 
-export default async function handler(request) {
-  if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+// Vercel Node.js Functions use the (req, res) handler signature.
+// req.body is parsed by Vercel; it is not a Fetch Request with request.json().
+export default async function handler(req, res) {
+  setCors(res);
+  if (req.method === 'OPTIONS') return res.status(204).end();
 
   try {
     let db = await read();
 
-    if (request.method === 'GET') {
-      if (!db) return reply({ initialized: false });
-      const user = authorize(request, db);
-      if (!user) return reply({ error: 'Sesi tidak berlaku. Silakan masuk kembali.' }, 401);
-      return reply({
+    if (req.method === 'GET') {
+      if (!db) return reply(res, { initialized: false });
+      const user = authorize(req, db);
+      if (!user) return reply(res, { error: 'Sesi tidak berlaku. Silakan masuk kembali.' }, 401);
+      return reply(res, {
         initialized: true,
         revision: db.revision,
         data: db.data,
@@ -96,25 +105,23 @@ export default async function handler(request) {
       });
     }
 
-    if (request.method !== 'POST') return reply({ error: 'Metode tidak didukung.' }, 405);
-    const body = await request.json();
+    if (req.method !== 'POST') return reply(res, { error: 'Metode tidak didukung.' }, 405);
+    const body = requestBody(req);
 
     if (body.action === 'bootstrap') {
-      if (db) return reply({ error: 'Cloud sudah disiapkan.' }, 409);
-
+      if (db) return reply(res, { error: 'Cloud sudah disiapkan.' }, 409);
       const configured = process.env.BOOTSTRAP_KEY;
-      if (!configured || request.headers.get('x-bootstrap-key') !== configured) {
-        return reply({ error: 'Kunci penyiapan tidak cocok.' }, 403);
+      if (!configured || header(req, 'x-bootstrap-key') !== configured) {
+        return reply(res, { error: 'Kunci penyiapan tidak cocok.' }, 403);
       }
-
       const incoming = body.data;
       if (!incoming || !Array.isArray(incoming.users) ||
           !incoming.users.some(user => user.role === 'admin' && user.password)) {
-        return reply({ error: 'Cadangan harus berisi akun admin.' }, 400);
+        return reply(res, { error: 'Cadangan harus berisi akun admin.' }, 400);
       }
       if (incoming.users.some(user =>
         user.role === 'admin' && String(user.password).toLowerCase() === 'admin123')) {
-        return reply({ error: 'Ganti password admin bawaan di browser lokal sebelum memindahkan data.' }, 400);
+        return reply(res, { error: 'Ganti password admin bawaan di browser lokal sebelum memindahkan data.' }, 400);
       }
 
       const users = [];
@@ -129,25 +136,23 @@ export default async function handler(request) {
         };
       }
       if (!users.some(user => user.role === 'admin')) {
-        return reply({ error: 'Akun admin tidak ditemukan.' }, 400);
+        return reply(res, { error: 'Akun admin tidak ditemukan.' }, 400);
       }
-
       const { users: _users, ...data } = incoming;
       db = { secret: randomBytes(32).toString('hex'), users, auth, data, revision: 1 };
       await write(db);
-      return reply({ initialized: true, revision: 1, users: users.map(cleanUser) }, 201);
+      return reply(res, { initialized: true, revision: 1, users: users.map(cleanUser) }, 201);
     }
 
     if (body.action === 'login') {
-      if (!db) return reply({ error: 'Cloud belum disiapkan. Muat cadangan data untuk memulai.' }, 428);
+      if (!db) return reply(res, { error: 'Cloud belum disiapkan. Muat cadangan data untuk memulai.' }, 428);
       const user = db.users.find(item =>
         item.username.toLowerCase() === String(body.username || '').trim().toLowerCase()
       );
       const valid = user && await checkPassword(String(body.password || ''), db.auth[user.id]);
-      if (!valid) return reply({ error: 'Username atau password tidak cocok.' }, 401);
-
+      if (!valid) return reply(res, { error: 'Username atau password tidak cocok.' }, 401);
       const token = sign({ sub: user.id, exp: Date.now() + 12 * 60 * 60 * 1000 }, db.secret);
-      return reply({
+      return reply(res, {
         token,
         revision: db.revision,
         data: db.data,
@@ -156,13 +161,13 @@ export default async function handler(request) {
       });
     }
 
-    if (!db) return reply({ error: 'Cloud belum disiapkan.' }, 428);
-    const current = authorize(request, db);
-    if (!current) return reply({ error: 'Sesi tidak berlaku. Silakan masuk kembali.' }, 401);
+    if (!db) return reply(res, { error: 'Cloud belum disiapkan.' }, 428);
+    const current = authorize(req, db);
+    if (!current) return reply(res, { error: 'Sesi tidak berlaku. Silakan masuk kembali.' }, 401);
 
     if (body.action === 'save') {
       if (Number(body.revision) !== db.revision) {
-        return reply({
+        return reply(res, {
           error: 'Data cloud berubah di perangkat lain. Muat ulang agar perubahan terbaru tidak tertimpa.',
           conflict: true,
           revision: db.revision
@@ -171,22 +176,22 @@ export default async function handler(request) {
       const data = body.data;
       if (!data || typeof data !== 'object' ||
           !Array.isArray(data.orders) || !Array.isArray(data.products)) {
-        return reply({ error: 'Format data tidak valid.' }, 400);
+        return reply(res, { error: 'Format data tidak valid.' }, 400);
       }
       const { users: _users, ...safeData } = data;
       db = { ...db, data: safeData, revision: db.revision + 1 };
       await write(db);
-      return reply({ saved: true, revision: db.revision });
+      return reply(res, { saved: true, revision: db.revision });
     }
 
     if (body.action === 'createUser') {
-      if (current.role !== 'admin') return reply({ error: 'Hanya admin yang dapat menambah akun.' }, 403);
+      if (current.role !== 'admin') return reply(res, { error: 'Hanya admin yang dapat menambah akun.' }, 403);
       const u = body.user || {};
       if (!u.username || !u.password || !['admin', 'designer'].includes(u.role)) {
-        return reply({ error: 'Data akun tidak lengkap.' }, 400);
+        return reply(res, { error: 'Data akun tidak lengkap.' }, 400);
       }
-      if (db.users.some(x => x.username.toLowerCase() === String(u.username).trim().toLowerCase())) {
-        return reply({ error: 'Username sudah dipakai.' }, 409);
+      if (db.users.some(user => user.username.toLowerCase() === String(u.username).trim().toLowerCase())) {
+        return reply(res, { error: 'Username sudah dipakai.' }, 409);
       }
       const user = cleanUser({
         id: String(u.id || randomBytes(16).toString('hex')),
@@ -201,30 +206,30 @@ export default async function handler(request) {
       };
       db.revision++;
       await write(db);
-      return reply({ user, users: db.users.map(cleanUser), revision: db.revision }, 201);
+      return reply(res, { user, users: db.users.map(cleanUser), revision: db.revision }, 201);
     }
 
     if (body.action === 'deleteUser') {
-      if (current.role !== 'admin') return reply({ error: 'Hanya admin yang dapat menghapus akun.' }, 403);
+      if (current.role !== 'admin') return reply(res, { error: 'Hanya admin yang dapat menghapus akun.' }, 403);
       const id = String(body.id || '');
-      if (id === current.id) return reply({ error: 'Akun yang sedang digunakan tidak dapat dihapus.' }, 400);
+      if (id === current.id) return reply(res, { error: 'Akun yang sedang digunakan tidak dapat dihapus.' }, 400);
       if (db.data.orders?.some(order => order.designer === id)) {
-        return reply({ error: 'Akun masih terhubung dengan pesanan.' }, 409);
+        return reply(res, { error: 'Akun masih terhubung dengan pesanan.' }, 409);
       }
       db.users = db.users.filter(user => user.id !== id);
       delete db.auth[id];
       db.revision++;
       await write(db);
-      return reply({ users: db.users.map(cleanUser), revision: db.revision });
+      return reply(res, { users: db.users.map(cleanUser), revision: db.revision });
     }
 
     if (body.action === 'changePassword') {
       const id = current.id;
       if (!await checkPassword(String(body.currentPassword || ''), db.auth[id])) {
-        return reply({ error: 'Password saat ini tidak cocok.' }, 400);
+        return reply(res, { error: 'Password saat ini tidak cocok.' }, 400);
       }
       if (String(body.newPassword || '').length < 4) {
-        return reply({ error: 'Password baru minimal 4 karakter.' }, 400);
+        return reply(res, { error: 'Password baru minimal 4 karakter.' }, 400);
       }
       db.auth[id] = {
         username: current.username,
@@ -232,12 +237,12 @@ export default async function handler(request) {
       };
       db.revision++;
       await write(db);
-      return reply({ changed: true, revision: db.revision });
+      return reply(res, { changed: true, revision: db.revision });
     }
 
-    return reply({ error: 'Aksi tidak dikenali.' }, 400);
+    return reply(res, { error: 'Aksi tidak dikenali.' }, 400);
   } catch (error) {
     console.error('Ruang Desain API error:', error);
-    return reply({ error: 'Server sedang mengalami kendala.' }, 500);
+    return reply(res, { error: 'Server sedang mengalami kendala.' }, 500);
   }
 }
