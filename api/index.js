@@ -61,7 +61,7 @@ const sign = (payload, secret) => {
 };
 
 const authorize = (req, db) => {
-  const token = String(header(req, 'authorization') || '').replace(/^Bearer\\s+/i, '');
+  const token = String(header(req, 'authorization') || '').replace(/^Bearer\s+/i, '');
   const [body, signature] = token.split('.');
   if (!body || !signature) return null;
   const expected = createHmac('sha256', db.secret).update(body).digest();
