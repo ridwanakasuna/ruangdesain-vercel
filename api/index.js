@@ -35,7 +35,7 @@ async function write(value) {
     addRandomSuffix: false,
     allowOverwrite: true,
     contentType: 'application/json',
-    cacheControlMaxAge: 0
+    cacheControlMaxAge: 60
   });
 }
 
