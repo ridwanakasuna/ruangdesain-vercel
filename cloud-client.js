@@ -23,7 +23,7 @@
       body: JSON.stringify(body)
     });
     const result = await response.json().catch(() => ({}));
-    if (!response.ok) { const e = new Error(result.error || `Server error (${response.status})`); e.status = response.status; e.conflict = result.conflict; throw e; }
+    if (!response.ok) { const e = new Error(result.error || `Server error (${response.status})`); e.status = response.status; e.conflict = result.conflict; e.response = result; throw e; }
     return result;
   };
   const saveSession = () => {
@@ -300,15 +300,28 @@
   window.__rdCloudManageOrderType = async (operation, value) => {
     if (!isCloud) return false;
     if (!token) throw new Error('Sesi cloud belum aktif. Masuk kembali sebelum mengubah jenis pesanan.');
-    const result = await req({ action: 'manageOrderType', operation, value });
-    revision = Number(result.revision || revision);
-    if (Array.isArray(result.pesanan) && window.__rd?.db) {
-      window.__rd.db.pesanan = result.pesanan;
-      localStorage.setItem('ruangdesain-v3', JSON.stringify(window.__rd.db));
+    try {
+      const result = await req({ action: 'manageOrderType', operation, value });
+      revision = Number(result.revision || revision);
+      if (Array.isArray(result.pesanan) && window.__rd?.db) {
+        window.__rd.db.pesanan = result.pesanan;
+        localStorage.setItem('ruangdesain-v3', JSON.stringify(window.__rd.db));
+      }
+      saveSession();
+      showError('Jenis pesanan berhasil disimpan di database cloud.');
+      return true;
+    } catch (error) {
+      // Even on a conflict, reconcile the page with the latest server copy.
+      const latestTypes = error.response?.pesanan;
+      if (Array.isArray(latestTypes) && window.__rd?.db) {
+        window.__rd.db.pesanan = latestTypes;
+        localStorage.setItem('ruangdesain-v3', JSON.stringify(window.__rd.db));
+        revision = Number(error.response.revision || revision);
+        saveSession();
+        error.latestTypes = latestTypes;
+      }
+      throw error;
     }
-    saveSession();
-    showError('Jenis pesanan berhasil disimpan di database cloud.');
-    return true;
   };
   window.__rdCloudChangePassword = async (currentPassword, newPassword) => {
     const result = await req({ action: 'changePassword', currentPassword, newPassword });
