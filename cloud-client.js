@@ -300,35 +300,45 @@
   window.__rdCloudManageOrderType = async (operation, value) => {
     if (!isCloud) return false;
     if (!token) throw new Error('Sesi cloud belum aktif. Masuk kembali sebelum mengubah jenis pesanan.');
-    let lastError;
-    for (let attempt = 0; attempt < 4; attempt++) {
-      try {
-        const result = await req({ action: 'manageOrderType', operation, value });
-        revision = Number(result.revision || revision);
-        if (Array.isArray(result.pesanan) && window.__rd?.db) {
-          window.__rd.db.pesanan = result.pesanan;
-          localStorage.setItem('ruangdesain-v3', JSON.stringify(window.__rd.db));
-        }
-        saveSession();
-        showError('Jenis pesanan berhasil disimpan di database cloud.');
-        return true;
-      } catch (error) {
-        lastError = error;
-        const latestTypes = error.response?.pesanan;
-        if (Array.isArray(latestTypes) && window.__rd?.db) {
-          window.__rd.db.pesanan = latestTypes;
-          localStorage.setItem('ruangdesain-v3', JSON.stringify(window.__rd.db));
-          revision = Number(error.response.revision || revision);
+
+    // Serialize type changes with ordinary cloud saves from this browser tab.
+    // This prevents a queued older snapshot from racing with the dedicated endpoint.
+    const task = queue.then(async () => {
+      let lastError;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          const result = await req({ action: 'manageOrderType', operation, value });
+          revision = Number(result.revision || revision);
+          if (Array.isArray(result.pesanan) && window.__rd?.db) {
+            window.__rd.db.pesanan = result.pesanan;
+            localStorage.setItem('ruangdesain-v3', JSON.stringify(window.__rd.db));
+          }
           saveSession();
-          error.latestTypes = latestTypes;
+          showError('Jenis pesanan berhasil disimpan di database cloud.');
+          return true;
+        } catch (error) {
+          lastError = error;
+          const latestTypes = error.response?.pesanan;
+          if (Array.isArray(latestTypes) && window.__rd?.db) {
+            window.__rd.db.pesanan = latestTypes;
+            localStorage.setItem('ruangdesain-v3', JSON.stringify(window.__rd.db));
+            revision = Number(error.response.revision || revision);
+            saveSession();
+            error.latestTypes = latestTypes;
+          }
+          const retryable = error.status === 409 && error.conflict &&
+            /database|penyimpanan|perubahan|tab|perangkat|versi|lock|kunci/i.test(error.message || '');
+          if (!retryable || attempt === 3) throw error;
+          await new Promise(resolve => setTimeout(resolve, 350 * (attempt + 1)));
         }
-        const retryable = error.status === 409 && error.conflict &&
-          /database|penyimpanan|perubahan|tab|perangkat|versi|lock|kunci/i.test(error.message || '');
-        if (!retryable || attempt === 3) throw error;
-        await new Promise(resolve => setTimeout(resolve, 350 * (attempt + 1)));
       }
-    }
-    throw lastError || new Error('Jenis pesanan gagal disimpan.');
+      throw lastError || new Error('Jenis pesanan gagal disimpan.');
+    });
+
+    // Keep the shared queue usable even if this operation fails; return the
+    // original task so the page can display the actual error to the admin.
+    queue = task.catch(() => false);
+    return task;
   };
   window.__rdCloudChangePassword = async (currentPassword, newPassword) => {
     const result = await req({ action: 'changePassword', currentPassword, newPassword });
