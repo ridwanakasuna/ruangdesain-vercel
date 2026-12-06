@@ -36,9 +36,9 @@ async function read() {
 // Blob creation with allowOverwrite:false is atomic; the lease is renewed
 // with ifMatch and released with a conditional delete so one request cannot
 // accidentally release another request's lock.
-const WRITE_LOCK_KEY = 'locks/database-write.json';
-const WRITE_LOCK_TTL_MS = 60_000;
-const WRITE_LOCK_WAIT_MS = 55_000;
+const WRITE_LOCK_KEY = 'locks/database-write-v2.json';
+const WRITE_LOCK_TTL_MS = 30_000;
+const WRITE_LOCK_WAIT_MS = 30_000;
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function acquireDatabaseLock() {
@@ -62,7 +62,12 @@ async function acquireDatabaseLock() {
 
       if (!lockData?.expiresAt || Number(lockData.expiresAt) <= Date.now()) {
         // Only the holder of the exact ETag we inspected may remove an expired lease.
-        try { await del(WRITE_LOCK_KEY, { ifMatch: existing.blob.etag }); } catch {}
+        try {
+          await del(WRITE_LOCK_KEY, { ifMatch: existing.blob.etag });
+        } catch (error) {
+          console.error('Ruang Desain expired lock cleanup warning:', error);
+          await wait(250);
+        }
         continue;
       }
 
@@ -111,7 +116,7 @@ async function acquireDatabaseLock() {
             console.error('Ruang Desain database lock renewal failed:', error);
           }
         });
-      }, 15_000);
+      }, 7_500);
       heartbeat.unref?.();
 
       return async () => {
@@ -127,7 +132,8 @@ async function acquireDatabaseLock() {
     } catch (error) {
       const message = String(error?.message || error || '');
       const isTaken = error?.status === 409 || error?.status === 412 ||
-        /already exists|already been created|precondition failed|etag mismatch/i.test(message);
+        /BlobAlreadyExistsError/i.test(String(error?.name || '')) ||
+        /already exists|already been created|precondition failed|etag mismatch|pathname.*use/i.test(message);
       if (!isTaken) throw error;
     }
 
