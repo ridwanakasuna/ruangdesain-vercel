@@ -182,7 +182,7 @@
       return true;
     }).catch(e => {
       if (e.status === 401) { token = ''; sessionStorage.removeItem('rd-cloud-token'); showError('Sesi cloud berakhir. Silakan masuk lagi.'); }
-      else if (e.conflict) showError('Data berubah di perangkat lain. Perubahan lokal disimpan sementara; muat ulang untuk mengambil data terbaru.');
+      else if (e.conflict) showError('Sinkronisasi ditunda karena database cloud diperbarui dari sesi atau perangkat lain. Perubahan lokal tetap disimpan sementara; muat ulang halaman untuk mengambil data terbaru sebelum mencoba lagi.');
       else showError(`Sinkronisasi tertunda: ${e.message}. Perubahan lokal disimpan sementara.`);
       return false;
     });
