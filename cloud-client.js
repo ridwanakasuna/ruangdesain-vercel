@@ -145,12 +145,16 @@
     try { return JSON.parse(localStorage.getItem('rd-cloud-pending') || 'null'); }
     catch { return null; }
   };
-  const enter = result => {
+  const enter = (result, preservePage = false) => {
+    // A background cloud refresh must not send an admin away from the page they are using.
+    const activePage = preservePage
+      ? (window.__rd?.page || sessionStorage.getItem('rd-page') || '')
+      : '';
     apply(result);
     const user = result.user || remoteUsers.find(u => u.id === window.__rd.db.users[0]?.id);
     if (!user) throw new Error('Akun tidak ditemukan di cloud.');
     window.__rd.me = window.__rd.db.users.find(u => u.id === user.id) || user;
-    window.__rd.page = user.role === 'admin' ? 'dashboard' : 'designer';
+    window.__rd.page = activePage || (user.role === 'admin' ? 'dashboard' : 'designer');
     localStorage.setItem('rd-cloud-user', user.id);
     localStorage.setItem('rd-cloud-username', user.username || '');
     sessionStorage.setItem('rd-user', user.id);
@@ -330,7 +334,7 @@
       }
       preserveMissingLocalData(localBeforeRestore, result.data);
       preserveMissingLocalData(pendingBeforeRestore?.data, result.data);
-      apply(result); enter(result);
+      apply(result); enter(result, true);
     } catch {
       if (localStorage.getItem('rd-cloud-token') === restoreToken) {
         clearSharedSession();
@@ -402,7 +406,7 @@
           if (!response.ok) throw new Error(latest.error || 'Gagal memuat ulang database.');
           apply(latest);
           localStorage.removeItem('rd-local-recovery');
-          enter(latest);
+          enter(latest, true);
           const restored = result.restored || {};
           const summary = Object.entries(restored).filter(([,count]) => count > 0).map(([key,count]) => `${key}: ${count}`).join(', ') || 'tidak ada item baru';
           alert(`Pemulihan selesai (${summary}).`);
