@@ -244,6 +244,68 @@ export default async function handler(req, res) {
     const current = authorize(req, db);
     if (!current) return reply(res, { error: 'Sesi tidak berlaku. Silakan masuk kembali.' }, 401);
 
+    if (body.action === 'manageOrderType') {
+      if (current.role !== 'admin') {
+        return reply(res, { error: 'Hanya admin yang dapat mengatur jenis pesanan.' }, 403);
+      }
+      const operation = String(body.operation || '');
+      const value = String(body.value || '').trim();
+      if (!['add', 'remove'].includes(operation) || !value || value.length > 80) {
+        return reply(res, { error: 'Jenis pesanan tidak valid. Maksimal 80 karakter.' }, 400);
+      }
+
+      // Read-and-retry makes this small catalog operation resilient to near-simultaneous tabs.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const latest = attempt === 0 ? db : await read();
+        if (!latest) return reply(res, { error: 'Database cloud tidak tersedia.' }, 503);
+        const actor = authorize(req, latest);
+        if (!actor || actor.role !== 'admin') {
+          return reply(res, { error: 'Sesi admin tidak berlaku. Silakan masuk kembali.' }, 401);
+        }
+
+        const types = Array.isArray(latest.data?.pesanan) ? [...latest.data.pesanan] : [];
+        const normalized = value.toLocaleLowerCase('id-ID');
+        const existingIndex = types.findIndex(item =>
+          String(item).trim().toLocaleLowerCase('id-ID') === normalized
+        );
+
+        if (operation === 'add') {
+          if (existingIndex >= 0) {
+            return reply(res, { error: 'Jenis pesanan tersebut sudah tersedia.', pesanan: types, revision: latest.revision }, 409);
+          }
+          types.push(value);
+        } else {
+          if (existingIndex < 0) {
+            return reply(res, { error: 'Jenis pesanan tidak ditemukan di database.', pesanan: types, revision: latest.revision }, 404);
+          }
+          types.splice(existingIndex, 1);
+        }
+
+        const expectedEtag = latest._blobMeta?.etag;
+        const previous = JSON.parse(JSON.stringify(latest));
+        const updated = {
+          ...latest,
+          data: { ...latest.data, pesanan: types },
+          revision: Number(latest.revision || 0) + 1
+        };
+        try {
+          await write(updated, previous, expectedEtag);
+          db = updated;
+          return reply(res, { saved: true, operation, value, pesanan: types, revision: updated.revision });
+        } catch (error) {
+          const message = String(error?.message || error || '');
+          const name = String(error?.name || '');
+          const conflict = error?.status === 412 || error?.statusCode === 412 ||
+            /PreconditionFailedError/i.test(name) || /precondition failed|etag mismatch/i.test(message);
+          if (!conflict || attempt === 2) throw error;
+        }
+      }
+      return reply(res, {
+        error: 'Database sedang menerima perubahan dari tab lain. Coba ulangi sebentar lagi.',
+        conflict: true
+      }, 409);
+    }
+
     if (body.action === 'diagnostics') {
       if (current.role !== 'admin') return reply(res, { error: 'Hanya admin yang dapat memeriksa database.' }, 403);
       let backups = [];
