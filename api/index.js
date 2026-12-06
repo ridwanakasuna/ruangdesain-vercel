@@ -1,4 +1,4 @@
-import { get, list, put } from '@vercel/blob';
+import { del, get, list, put } from '@vercel/blob';
 import { randomBytes, scrypt as scryptCb, timingSafeEqual, createHmac } from 'node:crypto';
 import { promisify } from 'node:util';
 
@@ -29,6 +29,115 @@ async function read() {
   const database = JSON.parse(raw);
   Object.defineProperty(database, '_blobMeta', { value: result.blob, enumerable: false });
   return database;
+}
+
+
+// Cross-instance distributed mutex for the single shared database Blob.
+// Blob creation with allowOverwrite:false is atomic; the lease is renewed
+// with ifMatch and released with a conditional delete so one request cannot
+// accidentally release another request's lock.
+const WRITE_LOCK_KEY = 'locks/database-write.json';
+const WRITE_LOCK_TTL_MS = 60_000;
+const WRITE_LOCK_WAIT_MS = 55_000;
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function acquireDatabaseLock() {
+  const owner = randomBytes(18).toString('hex');
+  const deadline = Date.now() + WRITE_LOCK_WAIT_MS;
+
+  while (Date.now() < deadline) {
+    let existing = null;
+    try {
+      existing = await get(WRITE_LOCK_KEY, { access: 'private', useCache: false });
+    } catch (error) {
+      const message = String(error?.message || error || '');
+      if (error?.status !== 404 && !/not found|does not exist/i.test(message)) throw error;
+    }
+
+    if (existing?.statusCode === 200 && existing.stream) {
+      let lockData = null;
+      try {
+        lockData = JSON.parse(await new Response(existing.stream).text());
+      } catch {}
+
+      if (!lockData?.expiresAt || Number(lockData.expiresAt) <= Date.now()) {
+        // Only the holder of the exact ETag we inspected may remove an expired lease.
+        try { await del(WRITE_LOCK_KEY, { ifMatch: existing.blob.etag }); } catch {}
+        continue;
+      }
+
+      await wait(120 + Math.floor(Math.random() * 180));
+      continue;
+    }
+
+    try {
+      const lease = {
+        owner,
+        createdAt: Date.now(),
+        expiresAt: Date.now() + WRITE_LOCK_TTL_MS
+      };
+      const created = await put(WRITE_LOCK_KEY, JSON.stringify(lease), {
+        access: 'private',
+        addRandomSuffix: false,
+        allowOverwrite: false,
+        contentType: 'application/json',
+        cacheControlMaxAge: 0
+      });
+
+      let etag = created.etag;
+      let lost = false;
+      let released = false;
+      let heartbeatTask = Promise.resolve();
+      const heartbeat = setInterval(() => {
+        heartbeatTask = heartbeatTask.then(async () => {
+          if (released || lost) return;
+          try {
+            const renewed = await put(WRITE_LOCK_KEY, JSON.stringify({
+              owner,
+              createdAt: lease.createdAt,
+              expiresAt: Date.now() + WRITE_LOCK_TTL_MS
+            }), {
+              access: 'private',
+              addRandomSuffix: false,
+              allowOverwrite: true,
+              ifMatch: etag,
+              contentType: 'application/json',
+              cacheControlMaxAge: 0
+            });
+            etag = renewed.etag;
+          } catch (error) {
+            lost = true;
+            clearInterval(heartbeat);
+            console.error('Ruang Desain database lock renewal failed:', error);
+          }
+        });
+      }, 15_000);
+      heartbeat.unref?.();
+
+      return async () => {
+        if (released) return;
+        released = true;
+        clearInterval(heartbeat);
+        await heartbeatTask.catch(() => {});
+        if (!lost && etag) {
+          try { await del(WRITE_LOCK_KEY, { ifMatch: etag }); }
+          catch (error) { console.error('Ruang Desain database lock release warning:', error); }
+        }
+      };
+    } catch (error) {
+      const message = String(error?.message || error || '');
+      const isTaken = error?.status === 409 || error?.status === 412 ||
+        /already exists|already been created|precondition failed|etag mismatch/i.test(message);
+      if (!isTaken) throw error;
+    }
+
+    await wait(100 + Math.floor(Math.random() * 180));
+  }
+
+  const error = new Error('Database sedang dipakai oleh proses penyimpanan lain. Perubahan belum diterapkan; coba lagi setelah proses tersebut selesai.');
+  error.status = 409;
+  error.conflict = true;
+  throw error;
 }
 
 async function write(value, previous = null, expectedEtag = null) {
@@ -158,6 +267,7 @@ export default async function handler(req, res) {
   setCors(res);
   if (req.method === 'OPTIONS') return res.status(204).end();
 
+  let releaseWriteLock = null;
   try {
     let db = await read();
 
@@ -188,6 +298,8 @@ export default async function handler(req, res) {
     const body = requestBody(req);
 
     if (body.action === 'bootstrap') {
+      releaseWriteLock = await acquireDatabaseLock();
+      db = await read();
       if (db) return reply(res, { error: 'Cloud sudah disiapkan.' }, 409);
       const configured = process.env.BOOTSTRAP_KEY;
       if (!configured || header(req, 'x-bootstrap-key') !== configured) {
@@ -241,8 +353,20 @@ export default async function handler(req, res) {
     }
 
     if (!db) return reply(res, { error: 'Cloud belum disiapkan.' }, 428);
-    const current = authorize(req, db);
+    let current = authorize(req, db);
     if (!current) return reply(res, { error: 'Sesi tidak berlaku. Silakan masuk kembali.' }, 401);
+
+    const mutatingActions = new Set([
+      'manageOrderType', 'restoreLocalData', 'restoreOrders',
+      'save', 'createUser', 'deleteUser', 'changePassword'
+    ]);
+    if (mutatingActions.has(body.action)) {
+      releaseWriteLock = await acquireDatabaseLock();
+      db = await read();
+      if (!db) return reply(res, { error: 'Database cloud tidak tersedia.' }, 503);
+      current = authorize(req, db);
+      if (!current) return reply(res, { error: 'Sesi tidak berlaku. Silakan masuk kembali.' }, 401);
+    }
 
     if (body.action === 'manageOrderType') {
       if (current.role !== 'admin') {
@@ -508,6 +632,9 @@ export default async function handler(req, res) {
 
     return reply(res, { error: 'Aksi tidak dikenali.' }, 400);
   } catch (error) {
+    if (error?.status === 409 && error?.conflict) {
+      return reply(res, { error: error.message, conflict: true }, 409);
+    }
     const blobMessage = String(error?.message || error || '');
     const blobName = String(error?.name || '');
     const etagConflict = error?.status === 412 ||
@@ -522,5 +649,7 @@ export default async function handler(req, res) {
     }
     console.error('Ruang Desain API error:', error);
     return reply(res, { error: 'Server sedang mengalami kendala.' }, 500);
+  } finally {
+    if (releaseWriteLock) await releaseWriteLock();
   }
 }
