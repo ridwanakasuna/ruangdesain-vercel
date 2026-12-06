@@ -455,17 +455,6 @@
       })();
     }
   });
-  const addExportButton = () => {
-    if (window.__rd.page !== 'accounts' || $('cloudExport') || window.__rd.me?.role !== 'admin') return;
-    const card = document.createElement('section'); card.className = 'panel';
-    const recovery = recoverySnapshot(), counts = recoveryCounts(), total = recoveryTotal();
-    const recoverySummary = Object.entries(counts).filter(([,count]) => count > 0).map(([key,count]) => `${key}: ${count}`).join(' · ');
-    const recoveryPanel = total
-      ? `<div class="notice">Ditemukan ${total} item data lokal dari ${recovery?.sourceHost || location.hostname}: ${recoverySummary}. Data cloud yang sudah ada tidak akan ditimpa.</div><button id="cloudRestoreLocal" class="btn primary" style="margin-top:10px">Pulihkan ${total} item data lokal</button>`
-      : '<p class="sub">Belum ada data lokal tertinggal yang terdeteksi. Untuk memeriksa data lama, login juga dari alamat/domain lama pada browser dan komputer yang pernah digunakan.</p>';
-    card.innerHTML = '<h2>Cadangan dan pemeriksaan database</h2><p class="sub">Periksa jumlah data yang tersimpan di cloud, unduh cadangan, atau pulihkan data lokal yang belum masuk cloud.</p><button id="cloudExport" class="btn soft">Unduh file cadangan cloud</button><button id="cloudCheckDatabase" class="btn soft" style="margin-left:8px">Periksa database cloud</button><p id="cloudDatabaseStatus" class="notice" aria-live="polite">Database belum diperiksa pada sesi ini.</p><hr style="border:0;border-top:1px solid var(--line);margin:16px 0"><h2>Pemulihan seluruh data lokal</h2>' + recoveryPanel;
-    $('content').prepend(card);
-  };
-  new MutationObserver(addExportButton).observe($('content'), { childList: true, subtree: true });
+
   if (isCloud && token) restore();
 })();
