@@ -26,3 +26,8 @@ CATATAN:
 - Paket ini menggunakan Vercel Functions dan Vercel Blob Private Storage, bukan Netlify.
 - Jika aplikasi menyimpan foto pesanan sebagai data lokal/base64, ukuran payload dapat memengaruhi batas fungsi dan penyimpanan.
 - Sistem revision mendeteksi perubahan data yang tidak sinkron, tetapi bukan transaksi database penuh untuk dua penyimpanan bersamaan.
+SESI BROWSER:
+- Login cloud dibagikan pada seluruh tab dengan origin/domain yang sama.
+- Satu browser profile hanya boleh memiliki satu akun aktif; logout pada satu tab mengeluarkan semua tab.
+- Token sesi berlaku 30 hari dan tersimpan pada browser sampai logout atau masa berlaku habis.
+- Domain berbeda mempunyai penyimpanan browser terpisah; gunakan domain yang sama pada semua tab.
