@@ -220,7 +220,7 @@ export default async function handler(req, res) {
       );
       const valid = user && await checkPassword(String(body.password || ''), db.auth[user.id]);
       if (!valid) return reply(res, { error: 'Username atau password tidak cocok.' }, 401);
-      const token = sign({ sub: user.id, exp: Date.now() + 12 * 60 * 60 * 1000 }, db.secret);
+      const token = sign({ sub: user.id, exp: Date.now() + 30 * 24 * 60 * 60 * 1000 }, db.secret);
       return reply(res, {
         token,
         revision: db.revision,
