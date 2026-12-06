@@ -1,11 +1,20 @@
 (() => {
   const isCloud = !['localhost', '127.0.0.1'].includes(location.hostname);
   const api = '/api';
-  let token = sessionStorage.getItem('rd-cloud-token') || '';
-  let revision = Number(sessionStorage.getItem('rd-cloud-revision') || 0);
+  const TAB_ID = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const LOGIN_LOCK_KEY = 'rd-cloud-login-lock';
+  let token = localStorage.getItem('rd-cloud-token') || sessionStorage.getItem('rd-cloud-token') || '';
+  let revision = Number(localStorage.getItem('rd-cloud-revision') || sessionStorage.getItem('rd-cloud-revision') || 0);
+  if (token && !localStorage.getItem('rd-cloud-token')) {
+    localStorage.setItem('rd-cloud-token', token);
+    localStorage.setItem('rd-cloud-revision', String(revision));
+    const legacyUser = sessionStorage.getItem('rd-user');
+    if (legacyUser) localStorage.setItem('rd-cloud-user', legacyUser);
+  }
   let remoteUsers = [];
   let queue = Promise.resolve();
   let applyingRemote = false;
+  let restoring = false;
   const $ = id => document.getElementById(id);
   const req = async (body, auth = token, bootstrapKey = '') => {
     const response = await fetch(api, {
@@ -17,7 +26,36 @@
     if (!response.ok) { const e = new Error(result.error || `Server error (${response.status})`); e.status = response.status; e.conflict = result.conflict; throw e; }
     return result;
   };
-  const saveSession = () => { sessionStorage.setItem('rd-cloud-token', token); sessionStorage.setItem('rd-cloud-revision', String(revision)); };
+  const saveSession = () => {
+    if (!token) return;
+    localStorage.setItem('rd-cloud-token', token);
+    localStorage.setItem('rd-cloud-revision', String(revision));
+    sessionStorage.setItem('rd-cloud-token', token);
+    sessionStorage.setItem('rd-cloud-revision', String(revision));
+  };
+  const forceLogoutUi = message => {
+    token = '';
+    revision = 0;
+    remoteUsers = [];
+    sessionStorage.removeItem('rd-cloud-token');
+    sessionStorage.removeItem('rd-cloud-revision');
+    sessionStorage.removeItem('rd-user');
+    window.__rd.me = null;
+    $('app').classList.add('hidden');
+    $('login').classList.remove('hidden');
+    $('loginForm')?.reset();
+    if ($('err')) $('err').textContent = message || 'Sesi sudah berakhir. Silakan masuk kembali.';
+  };
+  const clearSharedSession = () => {
+    token = '';
+    revision = 0;
+    remoteUsers = [];
+    ['rd-cloud-token', 'rd-cloud-revision', 'rd-cloud-user', 'rd-cloud-username'].forEach(key => localStorage.removeItem(key));
+    ['rd-cloud-token', 'rd-cloud-revision', 'rd-user'].forEach(key => sessionStorage.removeItem(key));
+    localStorage.setItem('rd-cloud-session-event', JSON.stringify({ type: 'logout', at: Date.now(), tab: TAB_ID }));
+    forceLogoutUi('Kamu sudah keluar dari Ruang Desain pada semua tab browser ini.');
+  };
+  window.__rdCloudLogout = clearSharedSession;
   const apply = result => {
     applyingRemote = true;
     revision = Number(result.revision || revision);
@@ -113,7 +151,10 @@
     if (!user) throw new Error('Akun tidak ditemukan di cloud.');
     window.__rd.me = window.__rd.db.users.find(u => u.id === user.id) || user;
     window.__rd.page = user.role === 'admin' ? 'dashboard' : 'designer';
+    localStorage.setItem('rd-cloud-user', user.id);
+    localStorage.setItem('rd-cloud-username', user.username || '');
     sessionStorage.setItem('rd-user', user.id);
+    saveSession();
     $('login').classList.add('hidden'); $('app').classList.remove('hidden');
     $('uname').textContent = user.name || user.username;
     $('urole').textContent = user.role === 'admin' ? 'Admin' : 'Desainer';
@@ -137,17 +178,54 @@
   };
   const cloudLogin = async event => {
     event.preventDefault();
+
+    // An authenticated browser always reuses its existing account in every tab.
+    const activeToken = localStorage.getItem('rd-cloud-token');
+    if (activeToken) {
+      token = activeToken;
+      revision = Number(localStorage.getItem('rd-cloud-revision') || 0);
+      showError('Akun lain masih aktif di browser ini. Tab ini akan menggunakan akun yang sama; logout terlebih dahulu untuk berganti akun.');
+      await restore();
+      return;
+    }
+
+    // Prevent two tabs from completing different logins at the same time.
+    let lock = null;
+    try { lock = JSON.parse(localStorage.getItem(LOGIN_LOCK_KEY) || 'null'); } catch {}
+    if (lock?.expiresAt > Date.now() && lock.owner !== TAB_ID) {
+      showError('Login sedang dilakukan di tab lain. Gunakan akun yang sudah aktif di tab tersebut.');
+      return;
+    }
+    const myLock = { owner: TAB_ID, expiresAt: Date.now() + 30000 };
+    localStorage.setItem(LOGIN_LOCK_KEY, JSON.stringify(myLock));
+    let verifiedLock = null;
+    try { verifiedLock = JSON.parse(localStorage.getItem(LOGIN_LOCK_KEY) || 'null'); } catch {}
+    if (verifiedLock?.owner !== TAB_ID) {
+      showError('Tab lain sedang memproses login. Silakan gunakan sesi browser yang sudah aktif.');
+      return;
+    }
+
     const localBeforeLogin = localSnapshot();
     const pendingBeforeLogin = pendingSnapshot();
     showError('Menghubungkan ke penyimpanan cloud…');
     try {
       const result = await req({ action: 'login', username: $('lu').value.trim(), password: $('lp').value }, '');
+      if (localStorage.getItem('rd-cloud-token')) {
+        throw new Error('Akun lain baru saja aktif di browser ini. Muat ulang tab untuk menggunakan akun tersebut.');
+      }
       preserveMissingLocalData(localBeforeLogin, result.data);
       preserveMissingLocalData(pendingBeforeLogin?.data, result.data);
-      token = result.token; apply(result); enter(result); $('lp').value = '';
+      token = result.token;
+      apply(result);
+      enter(result);
+      $('lp').value = '';
     } catch (e) {
       if (e.status === 428) { showError('Cloud belum disiapkan. Admin dapat membuka halaman setup khusus.'); }
       else showError(e.message);
+    } finally {
+      let currentLock = null;
+      try { currentLock = JSON.parse(localStorage.getItem(LOGIN_LOCK_KEY) || 'null'); } catch {}
+      if (currentLock?.owner === TAB_ID) localStorage.removeItem(LOGIN_LOCK_KEY);
     }
   };
   window.__rdCloudPersist = data => {
@@ -181,7 +259,10 @@
       showError('Tersimpan di database cloud.');
       return true;
     }).catch(e => {
-      if (e.status === 401) { token = ''; sessionStorage.removeItem('rd-cloud-token'); showError('Sesi cloud berakhir. Silakan masuk lagi.'); }
+      if (e.status === 401) {
+        clearSharedSession();
+        showError('Sesi cloud berakhir. Semua tab browser ini sudah dikeluarkan; silakan masuk kembali.');
+      }
       else if (e.conflict) showError('Sinkronisasi ditunda karena database cloud diperbarui dari sesi atau perangkat lain. Perubahan lokal tetap disimpan sementara; muat ulang halaman untuk mengambil data terbaru sebelum mencoba lagi.');
       else showError(`Sinkronisasi tertunda: ${e.message}. Perubahan lokal disimpan sementara.`);
       return false;
@@ -193,24 +274,58 @@
     revision = result.revision; saveSession();
   };
   const restore = async () => {
+    if (restoring) return;
+    const restoreToken = localStorage.getItem('rd-cloud-token') || token;
+    if (!restoreToken) return;
+    restoring = true;
+    token = restoreToken;
+    revision = Number(localStorage.getItem('rd-cloud-revision') || revision || 0);
     const localBeforeRestore = localSnapshot();
     const pendingBeforeRestore = pendingSnapshot();
     try {
-      const response = await fetch(api, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+      const response = await fetch(api, { headers: { Authorization: `Bearer ${restoreToken}` }, cache: 'no-store' });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error);
+      if (localStorage.getItem('rd-cloud-token') !== restoreToken) return;
       preserveMissingLocalData(localBeforeRestore, result.data);
       preserveMissingLocalData(pendingBeforeRestore?.data, result.data);
       apply(result); enter(result);
     } catch {
-      token = ''; sessionStorage.removeItem('rd-cloud-token'); sessionStorage.removeItem('rd-user');
-      window.__rd.me = null; app.classList.add('hidden'); login.classList.remove('hidden');
+      if (localStorage.getItem('rd-cloud-token') === restoreToken) {
+        clearSharedSession();
+        forceLogoutUi('Sesi sudah tidak berlaku. Semua tab browser ini perlu masuk kembali.');
+      }
+    } finally {
+      restoring = false;
     }
   };
   if (isCloud) $('loginForm').onsubmit = cloudLogin;
-  if (isCloud && !token && !app.classList.contains('hidden')) {
+  if (isCloud && localStorage.getItem('rd-cloud-token')) {
+    token = localStorage.getItem('rd-cloud-token');
+    showError('Memulihkan akun yang sudah aktif di browser ini…');
+    restore();
+  } else if (isCloud && !token && !app.classList.contains('hidden')) {
     showError('Sesi cloud belum aktif. Perubahan hanya tersimpan di browser, belum masuk database. Unduh cadangan terlebih dahulu, lalu masuk kembali.');
   }
+
+  // Keep all tabs on this origin signed in as one account, and log them all out together.
+  window.addEventListener('storage', event => {
+    if (event.key === 'rd-cloud-token') {
+      if (!event.newValue) {
+        forceLogoutUi('Akun sudah logout dari tab lain. Semua tab pada browser ini ikut keluar.');
+      } else if (event.newValue !== token) {
+        token = event.newValue;
+        revision = Number(localStorage.getItem('rd-cloud-revision') || 0);
+        restore();
+      }
+    } else if (event.key === 'rd-cloud-revision' && event.newValue) {
+      revision = Number(event.newValue) || revision;
+    } else if (event.key === 'rd-cloud-session-event' && event.newValue) {
+      let message = null;
+      try { message = JSON.parse(event.newValue); } catch {}
+      if (message?.type === 'logout') forceLogoutUi('Akun sudah logout dari tab lain. Semua tab pada browser ini ikut keluar.');
+    }
+  });
   if (isCloud) document.addEventListener('submit', async event => {
     if (event.target?.id !== 'changePasswordForm') return;
     event.preventDefault(); event.stopImmediatePropagation();
