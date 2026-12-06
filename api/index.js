@@ -563,7 +563,9 @@ export default async function handler(req, res) {
           return reply(res, { error: `Format data ${key} tidak valid.` }, 400);
         }
       }
-      const safeData = { ...db.data, ...incomingData };
+      // Jenis pesanan hanya boleh diubah lewat manageOrderType atau pemulihan terkontrol.
+      // Jangan biarkan snapshot sinkronisasi umum dari tab lain menimpa daftar terbaru.
+      const safeData = { ...db.data, ...incomingData, pesanan: Array.isArray(db.data?.pesanan) ? db.data.pesanan : [] };
       for (const key of ['pesanan', 'po', 'addons', 'sales']) {
         if (!Array.isArray(safeData[key])) safeData[key] = [];
       }
