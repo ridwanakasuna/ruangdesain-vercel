@@ -275,6 +275,9 @@
           if (integrity.invalidOrders) issues.push(`pesanan tanpa ID: ${integrity.invalidOrders}`);
           if (integrity.duplicateOrderIds) issues.push(`ID pesanan ganda: ${integrity.duplicateOrderIds}`);
           if (integrity.orphanedAssignments) issues.push(`pengerja tidak ditemukan: ${integrity.orphanedAssignments}`);
+          if (integrity.usersMissingAuth) issues.push(`akun tanpa autentikasi: ${integrity.usersMissingAuth}`);
+          if (integrity.authWithoutUser) issues.push(`data autentikasi tanpa akun: ${integrity.authWithoutUser}`);
+          if (integrity.duplicateUsernames) issues.push(`username ganda: ${integrity.duplicateUsernames}`);
           const integrityStatus = integrity.ok === false
             ? `Perlu perhatian — ${issues.join('; ') || 'struktur data tidak valid'}`
             : 'Struktur data dasar valid';
