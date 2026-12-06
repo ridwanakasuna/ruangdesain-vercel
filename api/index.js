@@ -165,12 +165,22 @@ export default async function handler(req, res) {
       if (!db) return reply(res, { initialized: false });
       const user = authorize(req, db);
       if (!user) return reply(res, { error: 'Sesi tidak berlaku. Silakan masuk kembali.' }, 401);
+      const bearer = String(header(req, 'authorization') || '').replace(/^Bearer\\s+/i, '');
+      const tokenBody = bearer.split('.')[0];
+      let tokenExpiry = 0;
+      try {
+        tokenExpiry = Number(JSON.parse(Buffer.from(tokenBody, 'base64url').toString()).exp || 0);
+      } catch {}
+      const sessionToken = tokenExpiry - Date.now() < 7 * 24 * 60 * 60 * 1000
+        ? sign({ sub: user.id, exp: Date.now() + 30 * 24 * 60 * 60 * 1000 }, db.secret)
+        : bearer;
       return reply(res, {
         initialized: true,
         revision: db.revision,
         data: db.data,
         users: db.users.map(cleanUser),
-        user: cleanUser(user)
+        user: cleanUser(user),
+        token: sessionToken
       });
     }
 
