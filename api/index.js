@@ -254,9 +254,15 @@ export default async function handler(req, res) {
         return reply(res, { error: 'Jenis pesanan tidak valid. Maksimal 80 karakter.' }, 400);
       }
 
-      // Read-and-retry makes this small catalog operation resilient to near-simultaneous tabs.
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const latest = attempt === 0 ? db : await read();
+      // Retry against a freshly fetched Blob version. Other browser tabs and
+      // API actions may write at the same time, so a short three-attempt window
+      // is not sufficient for this shared database.
+      let latest = db;
+      for (let attempt = 0; attempt < 12; attempt++) {
+        if (attempt > 0) {
+          await new Promise(resolve => setTimeout(resolve, Math.min(300, 45 * attempt) + Math.floor(Math.random() * 90)));
+          latest = await read();
+        }
         if (!latest) return reply(res, { error: 'Database cloud tidak tersedia.' }, 503);
         const actor = authorize(req, latest);
         if (!actor || actor.role !== 'admin') {
@@ -297,12 +303,18 @@ export default async function handler(req, res) {
           const name = String(error?.name || '');
           const conflict = error?.status === 412 || error?.statusCode === 412 ||
             /PreconditionFailedError/i.test(name) || /precondition failed|etag mismatch/i.test(message);
-          if (!conflict || attempt === 2) throw error;
+          if (!conflict) throw error;
+          // Fetch and retry with the new ETag on the next loop.
         }
       }
+
+      // Return the current list as well, so the browser can reconcile its view.
+      const finalDb = await read().catch(() => null);
       return reply(res, {
-        error: 'Database sedang menerima perubahan dari tab lain. Coba ulangi sebentar lagi.',
-        conflict: true
+        error: 'Database masih menerima perubahan dari tab/perangkat lain. Jenis pesanan belum dihapus; daftar terbaru sudah dimuat ulang. Coba sekali lagi.',
+        conflict: true,
+        pesanan: Array.isArray(finalDb?.data?.pesanan) ? finalDb.data.pesanan : [],
+        revision: Number(finalDb?.revision || 0)
       }, 409);
     }
 
