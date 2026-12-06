@@ -61,9 +61,15 @@ document.querySelectorAll('.typeform').forEach(form=>form.onsubmit=async event=>
     render();
     requestAnimationFrame(()=>document.querySelector(`.typeform[data-key="${key}"] input[name="value"]`)?.focus());
   }catch(error){
+    if(Array.isArray(error.latestTypes)){
+      render();
+      const refreshedInput=document.querySelector(`.typeform[data-key="${key}"] input[name="value"]`);
+      if(refreshedInput){refreshedInput.value=value;refreshedInput.focus()}
+    } else {
+      input.value=value;
+      input.focus();
+    }
     alert(error.message||'Jenis pesanan gagal disimpan. Data belum ditambahkan.');
-    input.value=value;
-    input.focus();
   }finally{
     if(button.isConnected)button.disabled=false;
   }
@@ -79,7 +85,8 @@ document.querySelectorAll('[data-dtype]').forEach(button=>button.onclick=async()
     else { db[key].splice(index,1); const saved=save(); if(saved?.then) await saved; }
     render();
   }catch(error){
-    alert(error.message||'Jenis pesanan gagal dihapus. Data cloud tidak diubah.');
+    if(Array.isArray(error.latestTypes)) render();
+    alert(error.message||'Jenis pesanan gagal dihapus. Daftar terbaru sudah disinkronkan; coba lagi bila jenisnya masih tersedia.');
   }finally{
     if(button.isConnected)button.disabled=false;
   }
