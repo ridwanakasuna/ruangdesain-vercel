@@ -1,4 +1,4 @@
-import { get, put } from '@vercel/blob';
+import { get, list, put } from '@vercel/blob';
 import { randomBytes, scrypt as scryptCb, timingSafeEqual, createHmac } from 'node:crypto';
 import { promisify } from 'node:util';
 
@@ -26,10 +26,33 @@ async function read() {
   const result = await get(KEY, { access: 'private', useCache: false });
   if (!result || result.statusCode !== 200) return null;
   const raw = await new Response(result.stream).text();
-  return JSON.parse(raw);
+  const database = JSON.parse(raw);
+  Object.defineProperty(database, '_blobMeta', { value: result.blob, enumerable: false });
+  return database;
 }
 
-async function write(value) {
+async function write(value, previous = null) {
+  if (previous) {
+    try {
+      const history = await list({ prefix: 'history/', limit: 100 });
+      const latest = (history.blobs || []).reduce((best, item) =>
+        !best || new Date(item.uploadedAt).getTime() > new Date(best.uploadedAt).getTime() ? item : best
+      , null);
+      const lastSaved = latest ? new Date(latest.uploadedAt).getTime() : 0;
+      if (!lastSaved || Date.now() - lastSaved >= 5 * 60 * 1000) {
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        await put(`history/state-${stamp}.json`, JSON.stringify(previous), {
+          access: 'private',
+          addRandomSuffix: false,
+          contentType: 'application/json',
+          cacheControlMaxAge: 0
+        });
+      }
+    } catch (error) {
+      console.error('Ruang Desain backup warning:', error);
+    }
+  }
+  value.updatedAt = new Date().toISOString();
   await put(KEY, JSON.stringify(value), {
     access: 'private',
     addRandomSuffix: false,
@@ -38,6 +61,50 @@ async function write(value) {
     cacheControlMaxAge: 0
   });
 }
+
+const dataCount = data => ({
+  orders: Array.isArray(data?.orders) ? data.orders.length : 0,
+  orderTypes: Array.isArray(data?.pesanan) ? data.pesanan.length : 0,
+  poTypes: Array.isArray(data?.po) ? data.po.length : 0,
+  products: Array.isArray(data?.products) ? data.products.length : 0,
+  addons: Array.isArray(data?.addons) ? data.addons.length : 0,
+  sales: Array.isArray(data?.sales) ? data.sales.length : 0
+});
+
+const mergeLocalData = (current, incoming) => {
+  const merged = { ...(current || {}) };
+  const restored = {};
+  const unique = (existing, additions, keyOf) => {
+    const out = Array.isArray(existing) ? existing.slice() : [];
+    const seen = new Set(out.map(keyOf));
+    let count = 0;
+    for (const item of additions) {
+      const key = keyOf(item);
+      if (key === null || seen.has(key)) continue;
+      seen.add(key); out.push(item); count++;
+    }
+    return { out, count };
+  };
+  for (const key of ['orders', 'products', 'addons', 'sales']) {
+    const additions = Array.isArray(incoming?.[key]) ? incoming[key] : [];
+    if (additions.length > 10000) throw new Error(`Data pemulihan ${key} terlalu banyak.`);
+    const keyOf = key === 'sales'
+      ? item => item?.id ? String(item.id) : JSON.stringify(item)
+      : item => item?.id ? String(item.id) : null;
+    const result = unique(merged[key], additions, keyOf);
+    merged[key] = result.out;
+    restored[key] = result.count;
+  }
+  const typeResult = unique(
+    merged.pesanan,
+    Array.isArray(incoming?.pesanan) ? incoming.pesanan : [],
+    item => typeof item === 'string' && item.trim() ? item.trim().toLowerCase() : null
+  );
+  if (typeResult.out.length > 500) throw new Error('Jenis pesanan terlalu banyak.');
+  merged.pesanan = typeResult.out;
+  restored.pesanan = typeResult.count;
+  return { data: merged, restored };
+};
 
 const cleanUser = ({ id, username, name, role }) => ({ id, username, name, role });
 
@@ -165,6 +232,49 @@ export default async function handler(req, res) {
     const current = authorize(req, db);
     if (!current) return reply(res, { error: 'Sesi tidak berlaku. Silakan masuk kembali.' }, 401);
 
+    if (body.action === 'diagnostics') {
+      if (current.role !== 'admin') return reply(res, { error: 'Hanya admin yang dapat memeriksa database.' }, 403);
+      let backups = [];
+      try {
+        const result = await list({ prefix: 'history/', limit: 100 });
+        backups = (result.blobs || []).map(blob => ({
+          pathname: blob.pathname,
+          size: blob.size,
+          uploadedAt: blob.uploadedAt
+        })).sort((x, y) => new Date(y.uploadedAt) - new Date(x.uploadedAt));
+      } catch (error) {
+        console.error('Ruang Desain history listing warning:', error);
+      }
+      return reply(res, {
+        healthy: true,
+        revision: db.revision,
+        updatedAt: db.updatedAt || null,
+        users: db.users.length,
+        counts: dataCount(db.data),
+        blob: db._blobMeta ? {
+          size: db._blobMeta.size,
+          uploadedAt: db._blobMeta.uploadedAt,
+          etag: db._blobMeta.etag
+        } : null,
+        backupCount: backups.length,
+        latestBackups: backups.slice(0, 10)
+      });
+    }
+
+    if (body.action === 'restoreLocalData') {
+      if (current.role !== 'admin') return reply(res, { error: 'Hanya admin yang dapat memulihkan data.' }, 403);
+      if (!body.data || typeof body.data !== 'object' || Array.isArray(body.data)) {
+        return reply(res, { error: 'Data pemulihan tidak valid.' }, 400);
+      }
+      const previous = JSON.parse(JSON.stringify(db));
+      const result = mergeLocalData(db.data, body.data);
+      const restoredTotal = Object.values(result.restored).reduce((sum, value) => sum + value, 0);
+      if (!restoredTotal) return reply(res, { restored: result.restored, revision: db.revision, unchanged: true });
+      db = { ...db, data: result.data, revision: db.revision + 1 };
+      await write(db, previous);
+      return reply(res, { restored: result.restored, revision: db.revision });
+    }
+
     if (body.action === 'restoreOrders') {
       if (current.role !== 'admin') {
         return reply(res, { error: 'Hanya admin yang dapat memulihkan pesanan.' }, 403);
@@ -178,12 +288,13 @@ export default async function handler(req, res) {
       const restored = incoming
         .filter(order => order && typeof order === 'object' && order.id && !knownIds.has(String(order.id)))
         .map(order => ({ ...order, id: String(order.id) }));
+      const previous = JSON.parse(JSON.stringify(db));
       db = {
         ...db,
         data: { ...db.data, orders: [...existing, ...restored] },
         revision: db.revision + 1
       };
-      await write(db);
+      await write(db, previous);
       return reply(res, { restored: restored.length, revision: db.revision });
     }
 
@@ -201,8 +312,9 @@ export default async function handler(req, res) {
         return reply(res, { error: 'Format data tidak valid.' }, 400);
       }
       const { users: _users, ...safeData } = data;
+      const previous = JSON.parse(JSON.stringify(db));
       db = { ...db, data: safeData, revision: db.revision + 1 };
-      await write(db);
+      await write(db, previous);
       return reply(res, { saved: true, revision: db.revision });
     }
 
@@ -221,18 +333,20 @@ export default async function handler(req, res) {
         name: String(u.name || u.username).trim(),
         role: u.role
       });
+      const previous = JSON.parse(JSON.stringify(db));
       db.users.push(user);
       db.auth[user.id] = {
         username: user.username,
         ...(await passwordRecord(String(u.password)))
       };
       db.revision++;
-      await write(db);
+      await write(db, previous);
       return reply(res, { user, users: db.users.map(cleanUser), revision: db.revision }, 201);
     }
 
     if (body.action === 'deleteUser') {
       if (current.role !== 'admin') return reply(res, { error: 'Hanya admin yang dapat menghapus akun.' }, 403);
+      const previous = JSON.parse(JSON.stringify(db));
       const id = String(body.id || '');
       if (id === current.id) return reply(res, { error: 'Akun yang sedang digunakan tidak dapat dihapus.' }, 400);
       if (db.data.orders?.some(order => order.designer === id)) {
@@ -241,11 +355,12 @@ export default async function handler(req, res) {
       db.users = db.users.filter(user => user.id !== id);
       delete db.auth[id];
       db.revision++;
-      await write(db);
+      await write(db, previous);
       return reply(res, { users: db.users.map(cleanUser), revision: db.revision });
     }
 
     if (body.action === 'changePassword') {
+      const previous = JSON.parse(JSON.stringify(db));
       const id = current.id;
       if (!await checkPassword(String(body.currentPassword || ''), db.auth[id])) {
         return reply(res, { error: 'Password saat ini tidak cocok.' }, 400);
@@ -258,7 +373,7 @@ export default async function handler(req, res) {
         ...(await passwordRecord(String(body.newPassword)))
       };
       db.revision++;
-      await write(db);
+      await write(db, previous);
       return reply(res, { changed: true, revision: db.revision });
     }
 
