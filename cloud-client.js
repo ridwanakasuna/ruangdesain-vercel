@@ -269,7 +269,17 @@
             `Transaksi: ${c.sales || 0}`,
             `Akun: ${result.users || 0}`
           ].join(' · ');
-          if (status) status.textContent = `Database aktif · Revisi ${result.revision} · ${summary} · Backup: ${result.backupCount || 0} · Pembaruan terakhir: ${result.updatedAt || 'belum tercatat'}`;
+          const integrity = result.integrity || {};
+          const issues = [];
+          if (integrity.missingCollections?.length) issues.push(`koleksi belum ada: ${integrity.missingCollections.join(', ')}`);
+          if (integrity.invalidOrders) issues.push(`pesanan tanpa ID: ${integrity.invalidOrders}`);
+          if (integrity.duplicateOrderIds) issues.push(`ID pesanan ganda: ${integrity.duplicateOrderIds}`);
+          if (integrity.orphanedAssignments) issues.push(`pengerja tidak ditemukan: ${integrity.orphanedAssignments}`);
+          const integrityStatus = integrity.ok === false
+            ? `Perlu perhatian — ${issues.join('; ') || 'struktur data tidak valid'}`
+            : 'Struktur data dasar valid';
+          const backupStatus = result.backupCount ? `Backup: ${result.backupCount}` : 'Belum ada backup otomatis';
+          if (status) status.textContent = `Database aktif · Revisi ${result.revision} · ${summary} · ${integrityStatus} · ${backupStatus} · Pembaruan terakhir: ${result.updatedAt || 'belum tercatat'}`;
         } catch (error) {
           if (status) status.textContent = `Pemeriksaan gagal: ${error.message}`;
         } finally {
