@@ -258,12 +258,21 @@ export default async function handler(req, res) {
       ).length;
       const orderIds = orders.map(order => String(order?.id || '')).filter(Boolean);
       const duplicateOrderIds = orderIds.length - new Set(orderIds).size;
+      const authIds = new Set(Object.keys(db.auth || {}));
+      const usersMissingAuth = db.users.filter(user => !authIds.has(String(user.id))).length;
+      const authWithoutUser = [...authIds].filter(id => !knownUsers.has(id)).length;
+      const usernames = db.users.map(user => String(user.username || '').trim().toLowerCase());
+      const duplicateUsernames = usernames.length - new Set(usernames).size;
       const integrity = {
-        ok: !missingCollections.length && !invalidOrders && !orphanedAssignments && !duplicateOrderIds,
+        ok: !missingCollections.length && !invalidOrders && !orphanedAssignments &&
+          !duplicateOrderIds && !usersMissingAuth && !authWithoutUser && !duplicateUsernames,
         missingCollections,
         invalidOrders,
         orphanedAssignments,
-        duplicateOrderIds
+        duplicateOrderIds,
+        usersMissingAuth,
+        authWithoutUser,
+        duplicateUsernames
       };
       return reply(res, {
         healthy: integrity.ok,
