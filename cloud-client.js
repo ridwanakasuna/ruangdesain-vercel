@@ -275,11 +275,9 @@
         const result = await req({ action: 'createUser', user: u });
         remoteUsers = result.users || remoteUsers; revision = result.revision;
       }
-      const ids = new Set(current.map(u => u.id));
-      for (const u of remoteUsers.slice()) if (!ids.has(u.id)) {
-        const result = await req({ action: 'deleteUser', id: u.id });
-        remoteUsers = result.users || remoteUsers; revision = result.revision;
-      }
+      // Never infer account deletion from a missing user in a browser snapshot.
+      // A stale tab/device may not know about a newly created account. Deletion
+      // must use the explicit __rdCloudDeleteUser action below.
       const result = await req({ action: 'save', revision, data: snapshot });
       revision = result.revision; saveSession();
       const pending = pendingSnapshot();
@@ -296,6 +294,20 @@
       return false;
     });
     return queue;
+  };
+  window.__rdCloudDeleteUser = async id => {
+    if (!isCloud) return false;
+    if (!token) throw new Error('Sesi cloud belum aktif. Masuk kembali sebelum menghapus akun.');
+    const result = await req({ action: 'deleteUser', id });
+    remoteUsers = result.users || remoteUsers.filter(user => user.id !== id);
+    revision = Number(result.revision || revision);
+    if (window.__rd?.db) {
+      window.__rd.db.users = (window.__rd.db.users || []).filter(user => user.id !== id);
+      localStorage.setItem('ruangdesain-v3', JSON.stringify(window.__rd.db));
+    }
+    saveSession();
+    showError('Akun berhasil dihapus dari database cloud.');
+    return true;
   };
   window.__rdCloudManageOrderType = async (operation, value) => {
     if (!isCloud) return false;
