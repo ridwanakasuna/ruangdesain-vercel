@@ -424,9 +424,15 @@ export default async function handler(req, res) {
 
     return reply(res, { error: 'Aksi tidak dikenali.' }, 400);
   } catch (error) {
-    if (error?.name === 'BlobPreconditionFailedError' || error?.status === 412 || error?.statusCode === 412) {
+    const blobMessage = String(error?.message || error || '');
+    const blobName = String(error?.name || '');
+    const etagConflict = error?.status === 412 ||
+      error?.statusCode === 412 ||
+      /PreconditionFailedError/i.test(blobName) ||
+      /precondition failed|etag mismatch/i.test(blobMessage);
+    if (etagConflict) {
       return reply(res, {
-        error: 'Database cloud berubah saat penyimpanan. Perubahan perangkat ini tetap ditahan sementara; muat ulang data terbaru sebelum menyimpan lagi.',
+        error: 'Database cloud sedang diperbarui dari sesi lain. Perubahan perangkat ini tetap disimpan sementara; muat ulang data cloud sebelum melanjutkan.',
         conflict: true
       }, 409);
     }
