@@ -17,14 +17,23 @@
   let restoring = false;
   const $ = id => document.getElementById(id);
   const req = async (body, auth = token, bootstrapKey = '') => {
-    const response = await fetch(api, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(auth ? { Authorization: `Bearer ${auth}` } : {}), ...(bootstrapKey ? { 'X-Bootstrap-Key': bootstrapKey } : {}) },
-      body: JSON.stringify(body)
-    });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) { const e = new Error(result.error || `Server error (${response.status})`); e.status = response.status; e.conflict = result.conflict; e.response = result; throw e; }
-    return result;
+    const perform = async () => {
+      const response = await fetch(api, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(auth ? { Authorization: `Bearer ${auth}` } : {}), ...(bootstrapKey ? { 'X-Bootstrap-Key': bootstrapKey } : {}) },
+        body: JSON.stringify(body)
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) { const e = new Error(result.error || `Server error (${response.status})`); e.status = response.status; e.conflict = result.conflict; e.response = result; throw e; }
+      return result;
+    };
+
+    // Serialize API writes across all tabs in the same browser profile.
+    // The server-side Blob lease remains responsible for coordination across devices.
+    if (navigator.locks?.request) {
+      return navigator.locks.request('ruangdesain-cloud-database-write', { mode: 'exclusive' }, perform);
+    }
+    return perform();
   };
   const saveSession = () => {
     if (!token) return;
