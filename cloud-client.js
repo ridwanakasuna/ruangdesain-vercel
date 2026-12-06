@@ -160,21 +160,45 @@
     $('urole').textContent = user.role === 'admin' ? 'Admin' : 'Desainer';
     window.__rd.render();
   };
+  let statusToastTimer = null;
   const showError = message => {
-    const el = $('err'); if (el) el.textContent = message;
-    const content = $('content');
-    if (content?.parentElement && !app.classList.contains('hidden')) {
-      let status = $('cloudStatus');
-      if (!status) {
-        status = document.createElement('div');
-        status.id = 'cloudStatus';
-        status.className = 'notice';
-        status.setAttribute('role', 'status');
-        content.parentElement.insertBefore(status, content);
-      }
-      status.textContent = message;
-      status.classList.remove('hidden');
+    const el = $('err');
+    if (el && login && !login.classList.contains('hidden')) el.textContent = message;
+    let status = $('cloudStatusToast');
+    if (!status) {
+      status = document.createElement('div');
+      status.id = 'cloudStatusToast';
+      status.setAttribute('role', 'status');
+      status.setAttribute('aria-live', 'polite');
+      document.body.appendChild(status);
     }
+    const warning = /tertunda|gagal|tidak|konflik|berakhir|kedaluwarsa|belum/i.test(message);
+    const success = /tersimpan|berhasil/i.test(message);
+    status.textContent = message;
+    Object.assign(status.style, {
+      position: 'fixed',
+      right: '18px',
+      bottom: '18px',
+      zIndex: '99999',
+      width: 'max-content',
+      maxWidth: 'min(420px, calc(100vw - 36px))',
+      padding: '10px 14px',
+      borderRadius: '12px',
+      boxShadow: '0 8px 28px #0004',
+      fontSize: '12px',
+      lineHeight: '1.45',
+      color: '#fff',
+      background: warning ? '#71323a' : success ? '#245b46' : '#363033',
+      border: '1px solid #ffffff24',
+      opacity: '1',
+      pointerEvents: 'none'
+    });
+    clearTimeout(statusToastTimer);
+    statusToastTimer = setTimeout(() => {
+      status.style.opacity = '0';
+      status.style.transition = 'opacity .25s ease';
+      setTimeout(() => status.remove(), 300);
+    }, warning ? 10000 : success ? 2600 : 5000);
   };
   const cloudLogin = async event => {
     event.preventDefault();
@@ -269,6 +293,19 @@
     });
     return queue;
   };
+  window.__rdCloudManageOrderType = async (operation, value) => {
+    if (!isCloud) return false;
+    if (!token) throw new Error('Sesi cloud belum aktif. Masuk kembali sebelum mengubah jenis pesanan.');
+    const result = await req({ action: 'manageOrderType', operation, value });
+    revision = Number(result.revision || revision);
+    if (Array.isArray(result.pesanan) && window.__rd?.db) {
+      window.__rd.db.pesanan = result.pesanan;
+      localStorage.setItem('ruangdesain-v3', JSON.stringify(window.__rd.db));
+    }
+    saveSession();
+    showError('Jenis pesanan berhasil disimpan di database cloud.');
+    return true;
+  };
   window.__rdCloudChangePassword = async (currentPassword, newPassword) => {
     const result = await req({ action: 'changePassword', currentPassword, newPassword });
     revision = result.revision; saveSession();
@@ -323,7 +360,11 @@
         restore();
       }
     } else if (event.key === 'rd-cloud-revision' && event.newValue) {
-      revision = Number(event.newValue) || revision;
+      const nextRevision = Number(event.newValue) || 0;
+      if (nextRevision > revision) {
+        revision = nextRevision;
+        if (token) restore();
+      }
     } else if (event.key === 'rd-cloud-session-event' && event.newValue) {
       let message = null;
       try { message = JSON.parse(event.newValue); } catch {}
