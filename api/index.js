@@ -31,7 +31,7 @@ async function read() {
   return database;
 }
 
-async function write(value, previous = null) {
+async function write(value, previous = null, expectedEtag = null) {
   if (previous) {
     try {
       const history = await list({ prefix: 'history/', limit: 100 });
@@ -56,7 +56,9 @@ async function write(value, previous = null) {
   await put(KEY, JSON.stringify(value), {
     access: 'private',
     addRandomSuffix: false,
-    allowOverwrite: true,
+    ...(expectedEtag
+      ? { allowOverwrite: true, ifMatch: expectedEtag }
+      : { allowOverwrite: false }),
     contentType: 'application/json',
     cacheControlMaxAge: 0
   });
@@ -266,12 +268,13 @@ export default async function handler(req, res) {
       if (!body.data || typeof body.data !== 'object' || Array.isArray(body.data)) {
         return reply(res, { error: 'Data pemulihan tidak valid.' }, 400);
       }
+      const expectedEtag = db._blobMeta?.etag;
       const previous = JSON.parse(JSON.stringify(db));
       const result = mergeLocalData(db.data, body.data);
       const restoredTotal = Object.values(result.restored).reduce((sum, value) => sum + value, 0);
       if (!restoredTotal) return reply(res, { restored: result.restored, revision: db.revision, unchanged: true });
       db = { ...db, data: result.data, revision: db.revision + 1 };
-      await write(db, previous);
+      await write(db, previous, expectedEtag);
       return reply(res, { restored: result.restored, revision: db.revision });
     }
 
@@ -288,13 +291,14 @@ export default async function handler(req, res) {
       const restored = incoming
         .filter(order => order && typeof order === 'object' && order.id && !knownIds.has(String(order.id)))
         .map(order => ({ ...order, id: String(order.id) }));
+      const expectedEtag = db._blobMeta?.etag;
       const previous = JSON.parse(JSON.stringify(db));
       db = {
         ...db,
         data: { ...db.data, orders: [...existing, ...restored] },
         revision: db.revision + 1
       };
-      await write(db, previous);
+      await write(db, previous, expectedEtag);
       return reply(res, { restored: restored.length, revision: db.revision });
     }
 
@@ -311,10 +315,20 @@ export default async function handler(req, res) {
           !Array.isArray(data.orders) || !Array.isArray(data.products)) {
         return reply(res, { error: 'Format data tidak valid.' }, 400);
       }
-      const { users: _users, ...safeData } = data;
+      const { users: _users, ...incomingData } = data;
+      for (const key of ['orders', 'products', 'pesanan', 'po', 'addons', 'sales']) {
+        if (incomingData[key] !== undefined && !Array.isArray(incomingData[key])) {
+          return reply(res, { error: `Format data ${key} tidak valid.` }, 400);
+        }
+      }
+      const safeData = { ...db.data, ...incomingData };
+      for (const key of ['pesanan', 'po', 'addons', 'sales']) {
+        if (!Array.isArray(safeData[key])) safeData[key] = [];
+      }
+      const expectedEtag = db._blobMeta?.etag;
       const previous = JSON.parse(JSON.stringify(db));
       db = { ...db, data: safeData, revision: db.revision + 1 };
-      await write(db, previous);
+      await write(db, previous, expectedEtag);
       return reply(res, { saved: true, revision: db.revision });
     }
 
@@ -333,6 +347,7 @@ export default async function handler(req, res) {
         name: String(u.name || u.username).trim(),
         role: u.role
       });
+      const expectedEtag = db._blobMeta?.etag;
       const previous = JSON.parse(JSON.stringify(db));
       db.users.push(user);
       db.auth[user.id] = {
@@ -340,12 +355,13 @@ export default async function handler(req, res) {
         ...(await passwordRecord(String(u.password)))
       };
       db.revision++;
-      await write(db, previous);
+      await write(db, previous, expectedEtag);
       return reply(res, { user, users: db.users.map(cleanUser), revision: db.revision }, 201);
     }
 
     if (body.action === 'deleteUser') {
       if (current.role !== 'admin') return reply(res, { error: 'Hanya admin yang dapat menghapus akun.' }, 403);
+      const expectedEtag = db._blobMeta?.etag;
       const previous = JSON.parse(JSON.stringify(db));
       const id = String(body.id || '');
       if (id === current.id) return reply(res, { error: 'Akun yang sedang digunakan tidak dapat dihapus.' }, 400);
@@ -355,11 +371,12 @@ export default async function handler(req, res) {
       db.users = db.users.filter(user => user.id !== id);
       delete db.auth[id];
       db.revision++;
-      await write(db, previous);
+      await write(db, previous, expectedEtag);
       return reply(res, { users: db.users.map(cleanUser), revision: db.revision });
     }
 
     if (body.action === 'changePassword') {
+      const expectedEtag = db._blobMeta?.etag;
       const previous = JSON.parse(JSON.stringify(db));
       const id = current.id;
       if (!await checkPassword(String(body.currentPassword || ''), db.auth[id])) {
@@ -373,12 +390,18 @@ export default async function handler(req, res) {
         ...(await passwordRecord(String(body.newPassword)))
       };
       db.revision++;
-      await write(db, previous);
+      await write(db, previous, expectedEtag);
       return reply(res, { changed: true, revision: db.revision });
     }
 
     return reply(res, { error: 'Aksi tidak dikenali.' }, 400);
   } catch (error) {
+    if (error?.name === 'BlobPreconditionFailedError' || error?.status === 412 || error?.statusCode === 412) {
+      return reply(res, {
+        error: 'Database cloud berubah saat penyimpanan. Perubahan perangkat ini tetap ditahan sementara; muat ulang data terbaru sebelum menyimpan lagi.',
+        conflict: true
+      }, 409);
+    }
     console.error('Ruang Desain API error:', error);
     return reply(res, { error: 'Server sedang mengalami kendala.' }, 500);
   }
