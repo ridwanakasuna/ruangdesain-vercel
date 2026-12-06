@@ -163,7 +163,7 @@
   let statusToastTimer = null;
   const showError = message => {
     const el = $('err');
-    if (el && login && !login.classList.contains('hidden')) el.textContent = message;
+    if (el && $('login') && !$('login').classList.contains('hidden')) el.textContent = message;
     let status = $('cloudStatusToast');
     if (!status) {
       status = document.createElement('div');
@@ -172,7 +172,7 @@
       status.setAttribute('aria-live', 'polite');
       document.body.appendChild(status);
     }
-    const warning = /tertunda|gagal|tidak|konflik|berakhir|kedaluwarsa|belum/i.test(message);
+    const warning = /tertunda|gagal|tidak|konflik|berakhir|kedaluwarsa|belum|kendala|error/i.test(message);
     const success = /tersimpan|berhasil/i.test(message);
     status.textContent = message;
     Object.assign(status.style, {
