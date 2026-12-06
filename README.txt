@@ -29,5 +29,5 @@ CATATAN:
 SESI BROWSER:
 - Login cloud dibagikan pada seluruh tab dengan origin/domain yang sama.
 - Satu browser profile hanya boleh memiliki satu akun aktif; logout pada satu tab mengeluarkan semua tab.
-- Token sesi berlaku 30 hari dan tersimpan pada browser sampai logout atau masa berlaku habis.
+- Token sesi berlaku 30 hari dan diperbarui otomatis saat hampir kedaluwarsa; sesi berakhir saat logout atau validitas habis.
 - Domain berbeda mempunyai penyimpanan browser terpisah; gunakan domain yang sama pada semua tab.
