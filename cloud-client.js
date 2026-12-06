@@ -287,6 +287,10 @@
       const result = await response.json();
       if (!response.ok) throw new Error(result.error);
       if (localStorage.getItem('rd-cloud-token') !== restoreToken) return;
+      if (result.token && result.token !== restoreToken) {
+        token = result.token;
+        saveSession();
+      }
       preserveMissingLocalData(localBeforeRestore, result.data);
       preserveMissingLocalData(pendingBeforeRestore?.data, result.data);
       apply(result); enter(result);
