@@ -247,8 +247,27 @@ export default async function handler(req, res) {
       } catch (error) {
         console.error('Ruang Desain history listing warning:', error);
       }
+      const data = db.data || {};
+      const collections = ['orders', 'pesanan', 'po', 'products', 'addons', 'sales'];
+      const missingCollections = collections.filter(key => !Array.isArray(data[key]));
+      const orders = Array.isArray(data.orders) ? data.orders : [];
+      const invalidOrders = orders.filter(order => !order || typeof order !== 'object' || !order.id).length;
+      const knownUsers = new Set(db.users.map(user => String(user.id)));
+      const orphanedAssignments = orders.filter(order =>
+        order?.designer && !knownUsers.has(String(order.designer))
+      ).length;
+      const orderIds = orders.map(order => String(order?.id || '')).filter(Boolean);
+      const duplicateOrderIds = orderIds.length - new Set(orderIds).size;
+      const integrity = {
+        ok: !missingCollections.length && !invalidOrders && !orphanedAssignments && !duplicateOrderIds,
+        missingCollections,
+        invalidOrders,
+        orphanedAssignments,
+        duplicateOrderIds
+      };
       return reply(res, {
-        healthy: true,
+        healthy: integrity.ok,
+        integrity,
         revision: db.revision,
         updatedAt: db.updatedAt || null,
         users: db.users.length,
